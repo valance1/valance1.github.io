@@ -127,7 +127,7 @@ ol.stops{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;g
 
   <div class="box">
     <h2>Adicionar paradas</h2>
-    <label class="filebtn">Importar planilha da Shopee (.xlsx / .csv)<input type="file" id="file" accept=".xlsx,.xls,.csv,.ods" hidden></label>
+    <label class="filebtn">Importar planilha da Shopee ou rota salva<input type="file" id="file" accept=".xlsx,.xls,.csv,.ods,.json" hidden></label>
     <div id="impArea"></div>
     <div class="or">ou cole os endereços</div>
     <textarea id="inp" placeholder="Um endereço por linha. Ex.:
@@ -158,6 +158,25 @@ Av. Getúlio Vargas, 500, Centro
   </div>
 
   <div id="listArea"></div>
+
+  <details class="box" id="syncBox">
+    <summary>Passar progresso para outro aparelho</summary>
+    <p class="hint">Marque as entregas em um aparelho e continue no outro. Os dois precisam ter a mesma rota importada; o link só leva o que já foi entregue.</p>
+    <div class="row" style="margin-top:8px">
+      <button class="pri" id="exShare">Enviar link de progresso</button>
+      <button id="exCopy">Copiar código</button>
+    </div>
+    <p class="hint" id="exInfo"></p>
+    <div class="row" style="margin-top:10px">
+      <input id="imCode" placeholder="Cole aqui o link ou código recebido" aria-label="Link ou código de progresso">
+      <button id="imGo" style="flex:0 0 auto">Aplicar</button>
+    </div>
+    <div class="or">ou</div>
+    <div class="row">
+      <button id="exFile">Baixar rota completa (.json)</button>
+    </div>
+    <p class="hint">O arquivo leva a rota inteira com o progresso. No outro aparelho, abra pelo botão de importar lá em cima.</p>
+  </details>
 
   <details class="box">
     <summary>Limpar</summary>
@@ -468,6 +487,7 @@ function showImport(){
 }
 $('file').addEventListener('change',async e=>{
   const f=e.target.files[0];e.target.value='';if(!f)return;
+  if(/\.json$/i.test(f.name)){importJSON(f);return}
   let rows;
   try{
     if(/\.csv$/i.test(f.name))rows=parseCSV(await f.text());
@@ -493,8 +513,58 @@ $('impArea').addEventListener('click',e=>{
   if(e.target.id==='impGo'){const {stops,pk,nStops}=buildStops();
     S.stops=IMP.repl?stops:[...S.stops.filter(s=>s.status==='todo'),...stops,...finished()];
     if(IMP.repl&&stops[0]&&stops[0].city)S.city=stops[0].city+', ES';
-    IMP=null;showImport();save();render();setView.fitted=0;fit();runGeo();toast(`Rota importada: ${nStops} paradas, ${pk} pacotes`);}
+    IMP=null;showImport();save();render();setView.fitted=0;fit();runGeo();toast(`Rota importada: ${nStops} paradas, ${pk} pacotes`);
+    if(S.pending)setTimeout(()=>applyProgress(S.pending),1500);}
 });
+
+/* ---------- sincronizar progresso ---------- */
+const ikeys=s=>[...(s.codes||[]).map(c=>'c:'+c.trim().toUpperCase()),'a:'+norm(s.addr)];
+function encodeP(o){const b=new TextEncoder().encode(JSON.stringify(o));let t='';b.forEach(x=>t+=String.fromCharCode(x));return btoa(t).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'')}
+function decodeP(t){t=t.replace(/-/g,'+').replace(/_/g,'/');while(t.length%4)t+='=';const s=atob(t);return JSON.parse(new TextDecoder().decode(Uint8Array.from(s,c=>c.charCodeAt(0))))}
+function progressCode(){const p=finished().map(s=>[(s.codes&&s.codes[0])?'c:'+s.codes[0].trim().toUpperCase():'a:'+norm(s.addr),s.status==='done'?'d':'f',s.at||'']);
+  return {code:encodeP({v:1,p}),n:p.length}}
+const progressLink=c=>location.origin+location.pathname+'#p='+c;
+function applyProgress(o){
+  if(!o||!Array.isArray(o.p))throw new Error('formato');
+  if(!S.stops.length){S.pending=o;save();toast('Progresso guardado. Importe a mesma planilha que ele é aplicado.');return}
+  const idx=new Map();S.stops.forEach(s=>ikeys(s).forEach(k=>{if(!idx.has(k))idx.set(k,s)}));
+  let ok=0,miss=0;
+  for(const [k,st,at] of o.p){const s=idx.get(k);if(!s){miss++;continue}
+    const want=st==='f'?'fail':'done';if(s.status===want)continue;
+    if(s.status==='todo'){finish(s,want);if(at)s.at=at}else{s.status=want;if(at)s.at=at}ok++}
+  delete S.pending;save();render();
+  toast(`${ok} entrega(s) atualizada(s)`+(miss?`, ${miss} não encontrada(s) nesta rota`:''));
+}
+function readCode(txt){const m=String(txt).trim().match(/#p=([A-Za-z0-9_-]+)/);return decodeP(m?m[1]:String(txt).trim())}
+function updExInfo(){const n=finished().length;$('exInfo').textContent=n?`${n} endereço(s) finalizado(s) serão enviados.`:'Nenhuma entrega marcada ainda.'}
+$('syncBox').addEventListener('toggle',updExInfo);
+async function copyText(t,msg){try{await navigator.clipboard.writeText(t);toast(msg)}catch(e){$('imCode').value=t;$('imCode').select();toast('Não deu para copiar sozinho: o texto está no campo, copie de lá')}}
+$('exCopy').addEventListener('click',()=>{const {code,n}=progressCode();if(!n){toast('Nenhuma entrega marcada ainda');return}copyText(progressLink(code),'Link de progresso copiado')});
+$('exShare').addEventListener('click',async()=>{const {code,n}=progressCode();if(!n){toast('Nenhuma entrega marcada ainda');return}
+  const url=progressLink(code);
+  if(navigator.share){try{await navigator.share({title:'Progresso da rota',text:`Progresso da rota: ${n} endereço(s) finalizado(s)`,url});return}catch(e){if(e.name==='AbortError')return}}
+  copyText(url,'Link copiado: mande pelo WhatsApp e abra no celular')});
+$('imGo').addEventListener('click',()=>{try{applyProgress(readCode($('imCode').value));$('imCode').value=''}catch(e){toast('Código inválido')}});
+$('exFile').addEventListener('click',()=>{
+  if(!S.stops.length){toast('Não há rota para salvar');return}
+  const d=new Date(),pad=n=>String(n).padStart(2,'0');
+  const blob=new Blob([JSON.stringify({app:'rotas-entrega',v:1,saved:d.toISOString(),state:S})],{type:'application/json'});
+  const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=`rota-${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}-${pad(d.getHours())}h${pad(d.getMinutes())}.json`;
+  document.body.appendChild(a);a.click();setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove()},1000);
+});
+async function importJSON(f){
+  let o;try{o=JSON.parse(await f.text())}catch(e){toast('Arquivo inválido');return}
+  if(!o||o.app!=='rotas-entrega'||!o.state||!Array.isArray(o.state.stops)){toast('Esse arquivo não é uma rota salva por este app');return}
+  const keep={city:S.city,perLeg:S.perLeg,round:S.round};
+  Object.keys(S).forEach(k=>delete S[k]);Object.assign(S,keep,o.state);
+  $('city').value=S.city;$('perLeg').value=S.perLeg;$('round').checked=S.round;
+  save();render();setView.fitted=0;fit();runGeo();
+  const n=finished().length;toast(`Rota carregada: ${units().length} paradas a fazer, ${n} endereço(s) já finalizado(s)`);
+}
+function checkHash(){const m=location.hash.match(/^#p=([A-Za-z0-9_-]+)/);if(!m)return;
+  try{applyProgress(decodeP(m[1]))}catch(e){toast('Link de progresso inválido')}
+  try{history.replaceState(null,'',location.pathname+location.search)}catch(e){}}
+window.addEventListener('hashchange',checkHash);
 
 /* ---------- ações ---------- */
 $('city').value=S.city;$('perLeg').value=S.perLeg;$('round').checked=S.round;
@@ -553,7 +623,7 @@ $('tLista').addEventListener('click',()=>setView('lista'));
 $('tMapa').addEventListener('click',()=>setView('mapa'));
 window.addEventListener('resize',()=>map.invalidateSize());
 
-render();fit();runGeo();
+render();fit();runGeo();checkHash();
 }
 </script>
 </body>
